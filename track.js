@@ -1,0 +1,113 @@
+const fs = require('fs');
+
+const API_KEY = process.env.YT_API_KEY;
+if (!API_KEY) {
+  console.error('Missing YT_API_KEY secret');
+  process.exit(1);
+}
+
+// Tracked channels (handles like '@wirtzzgta' or 'UC...' channel IDs) and 11-char video IDs
+const CHANNELS = ['@wirtzzgta'];
+const VIDEOS = [];
+
+const FILE = 'yt-tracker-backup.json';
+
+let S = {
+  key: '', items: [], channels: [], snaps: {}, meta: {},
+  int: 10, lo: 2.15, hi: 2.85, thr: 8, mode: 'stepped', autoPrem: true, run: false
+};
+
+if (fs.existsSync(FILE)) {
+  try {
+    S = Object.assign(S, JSON.parse(fs.readFileSync(FILE, 'utf8')));
+  } catch (e) {
+    console.error('Could not parse existing backup, starting fresh:', e.message);
+  }
+}
+
+async function api(path, params) {
+  const u = new URL('https://www.googleapis.com/youtube/v3/' + path);
+  params.key = API_KEY;
+  for (const k in params) u.searchParams.set(k, params[k]);
+  const res = await fetch(u);
+  const j = await res.json();
+  if (j.error) throw new Error(j.error.message);
+  return j;
+}
+
+async function main() {
+  // 1. Ensure configured video IDs are in items
+  for (const id of VIDEOS) {
+    if (!S.items.includes(id)) S.items.push(id);
+  }
+
+  // 2. Ensure configured channels are resolved
+  for (const handle of CHANNELS) {
+    const clean = handle.trim();
+    if (!clean) continue;
+    const isId = /^UC[\w-]{22}$/.test(clean);
+    const r = await api('channels', {
+      part: 'contentDetails,snippet',
+      ...(isId ? { id: clean } : { forHandle: clean })
+    });
+    const c = r.items && r.items[0];
+    if (c && !S.channels.find(x => x.id === c.id)) {
+      S.channels.push({
+        id: c.id,
+        title: c.snippet.title,
+        up: c.contentDetails.relatedPlaylists.uploads
+      });
+    }
+  }
+
+  // 3. Pull latest 10 uploads from each channel (catches upcoming premieres too)
+  for (const c of S.channels) {
+    const r = await api('playlistItems', { part: 'contentDetails', playlistId: c.up, maxResults: 10 });
+    (r.items || []).forEach(i => {
+      const id = i.contentDetails && i.contentDetails.videoId;
+      if (id && !S.items.includes(id)) S.items.push(id);
+    });
+  }
+
+  // 4. Snapshot views, likes, comments
+  const now = Date.now();
+  for (let i = 0; i < S.items.length; i += 50) {
+    const batch = S.items.slice(i, i + 50).join(',');
+    if (!batch) continue;
+    const r = await api('videos', { part: 'snippet,statistics,liveStreamingDetails', id: batch });
+    (r.items || []).forEach(v => {
+      const s = v.statistics || {};
+      const l = v.liveStreamingDetails;
+      const thumbs = (v.snippet && v.snippet.thumbnails) || {};
+      (S.snaps[v.id] = S.snaps[v.id] || []).push([
+        now,
+        +s.viewCount || 0,
+        +s.likeCount || 0,
+        +s.commentCount || 0
+      ]);
+      S.snaps[v.id].sort((a, b) => a[0] - b[0]);
+      if (S.snaps[v.id].length > 2500) S.snaps[v.id].shift();
+
+      S.meta[v.id] = {
+        t: v.snippet.title,
+        ch: v.snippet.channelTitle,
+        cid: v.snippet.channelId,
+        th: (thumbs.medium || thumbs.high || thumbs.default || {}).url || '',
+        pub: v.snippet.publishedAt,
+        ph: l ? (l.actualEndTime ? 'Was premiere' : l.actualStartTime ? 'Live now' : 'Upcoming premiere') : '',
+        prem: l ? (l.actualStartTime || l.scheduledStartTime || null) : null,
+        hid: s.likeCount === undefined
+      };
+    });
+  }
+
+  // Never save the API key into the JSON file
+  S.key = '';
+  fs.writeFileSync(FILE, JSON.stringify(S, null, 2));
+  console.log(`Saved ${S.items.length} videos at ${new Date(now).toISOString()}`);
+}
+
+main().catch(err => {
+  console.error('Error:', err);
+  process.exit(1);
+});
