@@ -7,7 +7,17 @@ if (!API_KEY) {
 }
 
 // Tracked channels (handles like '@wirtzzgta' or 'UC...' channel IDs) and 11-char video IDs
-const CHANNELS = ['@wirtzzgta'];
+const CHANNELS = [
+  '@wirtzzgta',
+  '@gta6-like',
+  '@gta-tomik',
+  '@gtanexus-y5k',
+  '@gta_ginger',
+  '@gtavlanen',
+  '@gta_peaker',
+  '@gtahype7',
+  '@gtainferno2',
+];
 const VIDEOS = [];
 
 const FILE = 'yt-tracker-backup.json';
@@ -85,29 +95,3 @@ async function main() {
         +s.likeCount || 0,
         +s.commentCount || 0
       ]);
-      S.snaps[v.id].sort((a, b) => a[0] - b[0]);
-      if (S.snaps[v.id].length > 2500) S.snaps[v.id].shift();
-
-      S.meta[v.id] = {
-        t: v.snippet.title,
-        ch: v.snippet.channelTitle,
-        cid: v.snippet.channelId,
-        th: (thumbs.medium || thumbs.high || thumbs.default || {}).url || '',
-        pub: v.snippet.publishedAt,
-        ph: l ? (l.actualEndTime ? 'Was premiere' : l.actualStartTime ? 'Live now' : 'Upcoming premiere') : '',
-        prem: l ? (l.actualStartTime || l.scheduledStartTime || null) : null,
-        hid: s.likeCount === undefined
-      };
-    });
-  }
-
-  // Never save the API key into the JSON file
-  S.key = '';
-  fs.writeFileSync(FILE, JSON.stringify(S, null, 2));
-  console.log(`Saved ${S.items.length} videos at ${new Date(now).toISOString()}`);
-}
-
-main().catch(err => {
-  console.error('Error:', err);
-  process.exit(1);
-});
