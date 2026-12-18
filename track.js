@@ -17,6 +17,10 @@ const CHANNELS = [
   '@gta_peaker',
   '@gtahype7',
   '@gtainferno2',
+  'UCVSGuWJwP6mTYnzArippetw', // @gtaheaven05
+  'UCR7q5dW4-UJla14ru-aYxmg', // @numberoneson78
+  'UCb1U2OyJhkTgDEZCDU4R7Pw', // @zumagtaaa
+  'UCI-hrnXll6faF94EbBb_xUQ', // @gtaaura-j3n
 ];
 const VIDEOS = [];
 
