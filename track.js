@@ -8,6 +8,7 @@ if (!API_KEY) {
 
 // ONLY UC... channel IDs (no @handles)
 const CHANNEL_IDS = [
+  'UCj9LqhHxYUOU6_J4Z3x7lKw',
   'UCVSGuWJwP6mTYnzArippetw', // @gtaheaven05
   'UCR7q5dW4-UJla14ru-aYxmg', // @numberoneson78
   'UCb1U2OyJhkTgDEZCDU4R7Pw', // @zumagtaaa
