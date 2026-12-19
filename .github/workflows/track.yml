@@ -34,7 +34,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add yt-tracker-backup.json
-          if ! git diff --staged --quiet; then
-            git commit -m "Update YT snapshots"
-            git push
-          fi
+          git diff --staged --quiet && exit 0
+          git commit -m "Update YT snapshots"
+          for i in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            git pull --rebase --autostash origin main || {
+              git rebase --abort || true
+              git fetch origin main
+              git reset --soft origin/main
+              git add yt-tracker-backup.json
+              git commit -m "Update YT snapshots"
+            }
+          done
+          git push origin HEAD:main
