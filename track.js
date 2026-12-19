@@ -6,7 +6,6 @@ if (!API_KEY) {
   process.exit(1);
 }
 
-// Tracked channels (handles like '@wirtzzgta' or 'UC...' channel IDs) and 11-char video IDs
 const CHANNELS = [
   '@wirtzzgta',
   '@gta6-like',
@@ -23,7 +22,6 @@ const CHANNELS = [
   'UCI-hrnXll6faF94EbBb_xUQ', // @gtaaura-j3n
 ];
 const VIDEOS = [];
-
 const FILE = 'yt-tracker-backup.json';
 
 let S = {
@@ -33,140 +31,175 @@ let S = {
 
 if (fs.existsSync(FILE)) {
   try {
-    S = Object.assign(S, JSON.parse(fs.readFileSync(FILE, 'utf8')));
-    if (!S.likesComments) S.likesComments = {};
-    if (!Array.isArray(S.items)) S.items = [];
-    if (!Array.isArray(S.channels)) S.channels = [];
+    const parsed = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    S = Object.assign(S, parsed);
   } catch (e) {
-    console.error('Could not parse existing backup, starting fresh:', e.message);
+    console.error('Backup parse failed, keeping defaults:', e.message);
   }
 }
 
+S.items = Array.isArray(S.items) ? S.items : [];
+S.channels = Array.isArray(S.channels) ? S.channels : [];
+S.snaps = S.snaps && typeof S.snaps === 'object' ? S.snaps : {};
+S.likesComments = S.likesComments && typeof S.likesComments === 'object' ? S.likesComments : {};
+S.meta = S.meta && typeof S.meta === 'object' ? S.meta : {};
+
+let apiCalls = 0;
+let apiErrors = 0;
+
 async function api(path, params) {
+  apiCalls++;
   const u = new URL('https://www.googleapis.com/youtube/v3/' + path);
   params.key = API_KEY;
-  for (const k in params) u.searchParams.set(k, params[k]);
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+
   const res = await fetch(u);
-  const j = await res.json();
-  if (j.error) throw new Error(j.error.message);
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || j.error) {
+    apiErrors++;
+    const msg = (j.error && j.error.message) || `HTTP ${res.status}`;
+    throw new Error(`${path}: ${msg}`);
+  }
   return j;
 }
 
-async function main() {
-  const existingSet = new Set(S.items);
-  const addedIds = [];
+async function resolveChannel(handle) {
+  const clean = handle.trim();
+  if (!clean) return null;
+  const isId = /^UC[\w-]{22}$/.test(clean);
+  const r = await api('channels', {
+    part: 'contentDetails,snippet',
+    ...(isId ? { id: clean } : { forHandle: clean.replace(/^@/, '') })
+  });
+  const c = r.items && r.items[0];
+  if (!c) return null;
+  return {
+    id: c.id,
+    title: c.snippet.title,
+    up: c.contentDetails.relatedPlaylists.uploads
+  };
+}
 
-  // 1. Ensure configured video IDs are in items
+async function main() {
+  const itemSet = new Set(S.items);
+  const newlyAdded = [];
+
+  // 1. Seed manual IDs if any
   for (const id of VIDEOS) {
-    if (id && !existingSet.has(id)) {
-      existingSet.add(id);
-      S.items.push(id);
-      addedIds.push(`CONFIG:${id}`);
+    if (id && !itemSet.has(id)) {
+      itemSet.add(id);
+      S.items.unshift(id);
+      newlyAdded.push(id);
     }
   }
 
-  // 2. Only resolve channels that are NOT already in S.channels (saves API quota!)
+  // 2. Resolve missing channels (and repair any entry missing `up`)
   for (const handle of CHANNELS) {
     const clean = handle.trim();
     if (!clean) continue;
     const isId = /^UC[\w-]{22}$/.test(clean);
-    if (isId && S.channels.find(x => x.id === clean)) continue;
+    const existing = isId
+      ? S.channels.find(x => x.id === clean)
+      : S.channels.find(x => x.title && clean.toLowerCase().includes(x.title.toLowerCase().replace(/\s+/g, '')));
+
+    if (existing && existing.up) continue;
+
     try {
-      const r = await api('channels', {
-        part: 'contentDetails,snippet',
-        ...(isId ? { id: clean } : { forHandle: clean })
-      });
-      const c = r.items && r.items[0];
-      if (c && !S.channels.find(x => x.id === c.id)) {
-        S.channels.push({
-          id: c.id,
-          title: c.snippet.title,
-          up: c.contentDetails.relatedPlaylists.uploads
-        });
+      const resolved = await resolveChannel(clean);
+      if (resolved) {
+        const idx = S.channels.findIndex(x => x.id === resolved.id);
+        if (idx >= 0) S.channels[idx] = resolved;
+        else S.channels.push(resolved);
       }
     } catch (e) {
-      console.warn(`Channel resolve failed for ${clean}:`, e.message);
+      console.warn('Channel resolve error:', clean, e.message);
     }
   }
 
-  // 3. Pull latest 20 uploads from each channel (with logging & error isolation)
+  // 3. Auto-discover latest uploads per channel & prepend new IDs
   for (const c of S.channels) {
-    if (!c.up) {
-      console.warn(`Missing uploads playlist for ${c.title} (${c.id})`);
-      continue;
-    }
+    if (!c.up) continue;
     try {
       const r = await api('playlistItems', {
-        part: 'contentDetails',
+        part: 'contentDetails,snippet',
         playlistId: c.up,
-        maxResults: 20
+        maxResults: 25
       });
-      const ids = (r.items || [])
-        .map(i => i.contentDetails && i.contentDetails.videoId)
-        .filter(Boolean);
+      const entries = (r.items || [])
+        .map(i => ({
+          id: i.contentDetails && i.contentDetails.videoId,
+          pub: i.snippet && i.snippet.publishedAt || ''
+        }))
+        .filter(x => x.id);
 
-      for (const id of ids) {
-        if (!existingSet.has(id)) {
-          existingSet.add(id);
-          S.items.push(id);
-          addedIds.push(`${c.title}:${id}`);
+      // Process oldest-to-newest of the batch when unshifting so newest stays first
+      for (const entry of entries.reverse()) {
+        if (!itemSet.has(entry.id)) {
+          itemSet.add(entry.id);
+          S.items.unshift(entry.id);
+          newlyAdded.push(`${c.title}:${entry.id}`);
         }
       }
     } catch (e) {
-      console.warn(`playlistItems failed for ${c.title} (${c.up}):`, e.message);
+      console.warn(`Uploads fetch failed for ${c.title}:`, e.message);
     }
   }
-  console.log(`Added ${addedIds.length} new videos:`, addedIds);
 
-  // 4. Snapshot views, likes, comments (+ separate likesComments only)
+  console.log(`New videos added (${newlyAdded.length}):`, newlyAdded);
+
+  // 4. Snapshot stats in batches of 50 (skip failing batch instead of aborting)
   const now = Date.now();
   for (let i = 0; i < S.items.length; i += 50) {
     const chunk = S.items.slice(i, i + 50);
-    const batch = chunk.join(',');
-    if (!batch) continue;
-    const r = await api('videos', { part: 'snippet,statistics,liveStreamingDetails', id: batch });
-    const returned = new Set((r.items || []).map(v => v.id));
-    const missing = chunk.filter(id => !returned.has(id));
-    if (missing.length) console.warn('videos.list missing IDs:', missing);
+    if (!chunk.length) continue;
+    try {
+      const r = await api('videos', {
+        part: 'snippet,statistics,liveStreamingDetails',
+        id: chunk.join(',')
+      });
+      for (const v of (r.items || [])) {
+        const s = v.statistics || {};
+        const l = v.liveStreamingDetails;
+        const thumbs = (v.snippet && v.snippet.thumbnails) || {};
+        const views = +s.viewCount || 0;
+        const likes = +s.likeCount || 0;
+        const comments = +s.commentCount || 0;
 
-    (r.items || []).forEach(v => {
-      const s = v.statistics || {};
-      const l = v.liveStreamingDetails;
-      const thumbs = (v.snippet && v.snippet.thumbnails) || {};
-      const views = +s.viewCount || 0;
-      const likes = +s.likeCount || 0;
-      const comments = +s.commentCount || 0;
+        (S.snaps[v.id] = S.snaps[v.id] || []).push([now, views, likes, comments]);
+        S.snaps[v.id].sort((a, b) => a[0] - b[0]);
+        if (S.snaps[v.id].length > 2500) S.snaps[v.id].shift();
 
-      // Combined snapshot for your HTML tracker (views, likes, comments)
-      (S.snaps[v.id] = S.snaps[v.id] || []).push([now, views, likes, comments]);
-      S.snaps[v.id].sort((a, b) => a[0] - b[0]);
-      if (S.snaps[v.id].length > 2500) S.snaps[v.id].shift();
+        (S.likesComments[v.id] = S.likesComments[v.id] || []).push([now, likes, comments]);
+        S.likesComments[v.id].sort((a, b) => a[0] - b[0]);
+        if (S.likesComments[v.id].length > 2500) S.likesComments[v.id].shift();
 
-      // Separate likes & comments only snapshot
-      (S.likesComments[v.id] = S.likesComments[v.id] || []).push([now, likes, comments]);
-      S.likesComments[v.id].sort((a, b) => a[0] - b[0]);
-      if (S.likesComments[v.id].length > 2500) S.likesComments[v.id].shift();
-
-      S.meta[v.id] = {
-        t: v.snippet.title,
-        ch: v.snippet.channelTitle,
-        cid: v.snippet.channelId,
-        th: (thumbs.medium || thumbs.high || thumbs.default || {}).url || '',
-        pub: v.snippet.publishedAt,
-        ph: l ? (l.actualEndTime ? 'Was premiere' : l.actualStartTime ? 'Live now' : 'Upcoming premiere') : '',
-        prem: l ? (l.actualStartTime || l.scheduledStartTime || null) : null,
-        hid: s.likeCount === undefined
-      };
-    });
+        S.meta[v.id] = {
+          t: v.snippet.title,
+          ch: v.snippet.channelTitle,
+          cid: v.snippet.channelId,
+          th: (thumbs.medium || thumbs.high || thumbs.default || {}).url || '',
+          pub: v.snippet.publishedAt,
+          ph: l ? (l.actualEndTime ? 'Was premiere' : l.actualStartTime ? 'Live now' : 'Upcoming premiere') : '',
+          prem: l ? (l.actualStartTime || l.scheduledStartTime || null) : null,
+          hid: s.likeCount === undefined
+        };
+      }
+    } catch (e) {
+      console.warn(`videos batch ${i} failed:`, e.message);
+    }
   }
 
-  // Never save the API key into the JSON file
+  // Only fail the workflow if ZERO API calls succeeded (e.g., quota/key dead)
+  if (apiCalls > 0 && apiErrors >= apiCalls) {
+    throw new Error('All YouTube API calls failed (check YT_API_KEY or daily quota).');
+  }
+
   S.key = '';
   fs.writeFileSync(FILE, JSON.stringify(S, null, 2));
   console.log(`Saved ${S.items.length} videos at ${new Date(now).toISOString()}`);
 }
 
 main().catch(err => {
-  console.error('Error:', err);
+  console.error('Fatal:', err.message);
   process.exit(1);
 });
