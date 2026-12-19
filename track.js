@@ -6,21 +6,15 @@ if (!API_KEY) {
   process.exit(1);
 }
 
-const CHANNELS = [
-  '@wirtzzgta',
-  '@gta6-like',
-  '@gta-tomik',
-  '@gtanexus-y5k',
-  '@gta_ginger',
-  '@gtavlanen',
-  '@gta_peaker',
-  '@gtahype7',
-  '@gtainferno2',
+// ONLY UC... channel IDs (no @handles)
+const CHANNEL_IDS = [
   'UCVSGuWJwP6mTYnzArippetw', // @gtaheaven05
   'UCR7q5dW4-UJla14ru-aYxmg', // @numberoneson78
   'UCb1U2OyJhkTgDEZCDU4R7Pw', // @zumagtaaa
   'UCI-hrnXll6faF94EbBb_xUQ', // @gtaaura-j3n
+  // Paste Wirtzz GTA's exact UC... ID here if it is not already in S.channels
 ];
+
 const VIDEOS = [];
 const FILE = 'yt-tracker-backup.json';
 
@@ -63,91 +57,83 @@ async function api(path, params) {
   return j;
 }
 
-async function resolveChannel(handle) {
-  const clean = handle.trim();
-  if (!clean) return null;
-  const isId = /^UC[\w-]{22}$/.test(clean);
-  const r = await api('channels', {
-    part: 'contentDetails,snippet',
-    ...(isId ? { id: clean } : { forHandle: clean.replace(/^@/, '') })
-  });
-  const c = r.items && r.items[0];
-  if (!c) return null;
-  return {
-    id: c.id,
-    title: c.snippet.title,
-    up: c.contentDetails.relatedPlaylists.uploads
-  };
-}
-
 async function main() {
   const itemSet = new Set(S.items);
   const newlyAdded = [];
 
-  // 1. Seed manual IDs if any
+  // 1. Seed any manual video IDs at the front
   for (const id of VIDEOS) {
-    if (id && !itemSet.has(id)) {
-      itemSet.add(id);
-      S.items.unshift(id);
-      newlyAdded.push(id);
+    const cleanId = String(id || '').trim();
+    if (cleanId && !itemSet.has(cleanId)) {
+      itemSet.add(cleanId);
+      S.items.unshift(cleanId);
+      newlyAdded.push(`MANUAL:${cleanId}`);
     }
   }
 
-  // 2. Resolve missing channels (and repair any entry missing `up`)
-  for (const handle of CHANNELS) {
-    const clean = handle.trim();
-    if (!clean) continue;
-    const isId = /^UC[\w-]{22}$/.test(clean);
-    const existing = isId
-      ? S.channels.find(x => x.id === clean)
-      : S.channels.find(x => x.title && clean.toLowerCase().includes(x.title.toLowerCase().replace(/\s+/g, '')));
+  // 2. Collect ALL UC... IDs (from CHANNEL_IDS + existing S.channels) and refresh uploads playlists
+  const allIds = Array.from(new Set([
+    ...CHANNEL_IDS.map(x => String(x || '').trim()).filter(x => /^UC[\w-]{22}$/.test(x)),
+    ...S.channels.map(x => String((x && x.id) || '').trim()).filter(x => /^UC[\w-]{22}$/.test(x))
+  ]));
 
-    if (existing && existing.up) continue;
-
+  const refreshedChannels = [];
+  for (let i = 0; i < allIds.length; i += 50) {
+    const chunk = allIds.slice(i, i + 50);
     try {
-      const resolved = await resolveChannel(clean);
-      if (resolved) {
-        const idx = S.channels.findIndex(x => x.id === resolved.id);
-        if (idx >= 0) S.channels[idx] = resolved;
-        else S.channels.push(resolved);
+      const r = await api('channels', {
+        part: 'contentDetails,snippet',
+        id: chunk.join(',')
+      });
+      for (const c of (r.items || [])) {
+        const up = (c.contentDetails && c.contentDetails.relatedPlaylists && c.contentDetails.relatedPlaylists.uploads)
+          || ('UU' + c.id.slice(2));
+        refreshedChannels.push({
+          id: c.id,
+          title: (c.snippet && c.snippet.title) || c.id,
+          up
+        });
       }
     } catch (e) {
-      console.warn('Channel resolve error:', clean, e.message);
+      console.warn('channels.list batch failed:', e.message);
     }
   }
 
-  // 3. Auto-discover latest uploads per channel & prepend new IDs
+  if (refreshedChannels.length) {
+    const byId = new Map(S.channels.filter(x => x && x.id).map(x => [x.id, x]));
+    for (const ch of refreshedChannels) byId.set(ch.id, ch);
+    S.channels = Array.from(byId.values());
+  }
+
+  // 3. Pull latest 50 items from each channel's uploads playlist & prepend new IDs
   for (const c of S.channels) {
-    if (!c.up) continue;
+    const playlistId = c.up || (c.id && c.id.startsWith('UC') ? 'UU' + c.id.slice(2) : '');
+    if (!playlistId) continue;
     try {
       const r = await api('playlistItems', {
         part: 'contentDetails,snippet',
-        playlistId: c.up,
-        maxResults: 25
+        playlistId,
+        maxResults: 50
       });
-      const entries = (r.items || [])
-        .map(i => ({
-          id: i.contentDetails && i.contentDetails.videoId,
-          pub: i.snippet && i.snippet.publishedAt || ''
-        }))
-        .filter(x => x.id);
+      const ids = (r.items || [])
+        .map(i => i.contentDetails && i.contentDetails.videoId)
+        .filter(Boolean);
 
-      // Process oldest-to-newest of the batch when unshifting so newest stays first
-      for (const entry of entries.reverse()) {
-        if (!itemSet.has(entry.id)) {
-          itemSet.add(entry.id);
-          S.items.unshift(entry.id);
-          newlyAdded.push(`${c.title}:${entry.id}`);
+      for (const id of ids.reverse()) {
+        if (!itemSet.has(id)) {
+          itemSet.add(id);
+          S.items.unshift(id);
+          newlyAdded.push(`${c.title}:${id}`);
         }
       }
     } catch (e) {
-      console.warn(`Uploads fetch failed for ${c.title}:`, e.message);
+      console.warn(`playlistItems failed for ${c.title} (${playlistId}):`, e.message);
     }
   }
 
   console.log(`New videos added (${newlyAdded.length}):`, newlyAdded);
 
-  // 4. Snapshot stats in batches of 50 (skip failing batch instead of aborting)
+  // 4. Snapshot stats in batches of 50
   const now = Date.now();
   for (let i = 0; i < S.items.length; i += 50) {
     const chunk = S.items.slice(i, i + 50);
@@ -189,7 +175,6 @@ async function main() {
     }
   }
 
-  // Only fail the workflow if ZERO API calls succeeded (e.g., quota/key dead)
   if (apiCalls > 0 && apiErrors >= apiCalls) {
     throw new Error('All YouTube API calls failed (check YT_API_KEY or daily quota).');
   }
