@@ -35,6 +35,8 @@ if (fs.existsSync(FILE)) {
   try {
     S = Object.assign(S, JSON.parse(fs.readFileSync(FILE, 'utf8')));
     if (!S.likesComments) S.likesComments = {};
+    if (!Array.isArray(S.items)) S.items = [];
+    if (!Array.isArray(S.channels)) S.channels = [];
   } catch (e) {
     console.error('Could not parse existing backup, starting fresh:', e.message);
   }
@@ -51,9 +53,16 @@ async function api(path, params) {
 }
 
 async function main() {
+  const existingSet = new Set(S.items);
+  const addedIds = [];
+
   // 1. Ensure configured video IDs are in items
   for (const id of VIDEOS) {
-    if (!S.items.includes(id)) S.items.push(id);
+    if (id && !existingSet.has(id)) {
+      existingSet.add(id);
+      S.items.push(id);
+      addedIds.push(`CONFIG:${id}`);
+    }
   }
 
   // 2. Only resolve channels that are NOT already in S.channels (saves API quota!)
@@ -62,35 +71,64 @@ async function main() {
     if (!clean) continue;
     const isId = /^UC[\w-]{22}$/.test(clean);
     if (isId && S.channels.find(x => x.id === clean)) continue;
-    const r = await api('channels', {
-      part: 'contentDetails,snippet',
-      ...(isId ? { id: clean } : { forHandle: clean })
-    });
-    const c = r.items && r.items[0];
-    if (c && !S.channels.find(x => x.id === c.id)) {
-      S.channels.push({
-        id: c.id,
-        title: c.snippet.title,
-        up: c.contentDetails.relatedPlaylists.uploads
+    try {
+      const r = await api('channels', {
+        part: 'contentDetails,snippet',
+        ...(isId ? { id: clean } : { forHandle: clean })
       });
+      const c = r.items && r.items[0];
+      if (c && !S.channels.find(x => x.id === c.id)) {
+        S.channels.push({
+          id: c.id,
+          title: c.snippet.title,
+          up: c.contentDetails.relatedPlaylists.uploads
+        });
+      }
+    } catch (e) {
+      console.warn(`Channel resolve failed for ${clean}:`, e.message);
     }
   }
 
-  // 3. Pull latest 20 uploads from each channel (catches more new uploads & premieres)
+  // 3. Pull latest 20 uploads from each channel (with logging & error isolation)
   for (const c of S.channels) {
-    const r = await api('playlistItems', { part: 'contentDetails', playlistId: c.up, maxResults: 20 });
-    (r.items || []).forEach(i => {
-      const id = i.contentDetails && i.contentDetails.videoId;
-      if (id && !S.items.includes(id)) S.items.push(id);
-    });
+    if (!c.up) {
+      console.warn(`Missing uploads playlist for ${c.title} (${c.id})`);
+      continue;
+    }
+    try {
+      const r = await api('playlistItems', {
+        part: 'contentDetails',
+        playlistId: c.up,
+        maxResults: 20
+      });
+      const ids = (r.items || [])
+        .map(i => i.contentDetails && i.contentDetails.videoId)
+        .filter(Boolean);
+
+      for (const id of ids) {
+        if (!existingSet.has(id)) {
+          existingSet.add(id);
+          S.items.push(id);
+          addedIds.push(`${c.title}:${id}`);
+        }
+      }
+    } catch (e) {
+      console.warn(`playlistItems failed for ${c.title} (${c.up}):`, e.message);
+    }
   }
+  console.log(`Added ${addedIds.length} new videos:`, addedIds);
 
   // 4. Snapshot views, likes, comments (+ separate likesComments only)
   const now = Date.now();
   for (let i = 0; i < S.items.length; i += 50) {
-    const batch = S.items.slice(i, i + 50).join(',');
+    const chunk = S.items.slice(i, i + 50);
+    const batch = chunk.join(',');
     if (!batch) continue;
     const r = await api('videos', { part: 'snippet,statistics,liveStreamingDetails', id: batch });
+    const returned = new Set((r.items || []).map(v => v.id));
+    const missing = chunk.filter(id => !returned.has(id));
+    if (missing.length) console.warn('videos.list missing IDs:', missing);
+
     (r.items || []).forEach(v => {
       const s = v.statistics || {};
       const l = v.liveStreamingDetails;
