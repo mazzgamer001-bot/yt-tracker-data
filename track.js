@@ -56,11 +56,12 @@ async function main() {
     if (!S.items.includes(id)) S.items.push(id);
   }
 
-  // 2. Ensure configured channels are resolved
+  // 2. Only resolve channels that are NOT already in S.channels (saves API quota!)
   for (const handle of CHANNELS) {
     const clean = handle.trim();
     if (!clean) continue;
     const isId = /^UC[\w-]{22}$/.test(clean);
+    if (isId && S.channels.find(x => x.id === clean)) continue;
     const r = await api('channels', {
       part: 'contentDetails,snippet',
       ...(isId ? { id: clean } : { forHandle: clean })
@@ -75,9 +76,9 @@ async function main() {
     }
   }
 
-  // 3. Pull latest 10 uploads from each channel (catches upcoming premieres too)
+  // 3. Pull latest 20 uploads from each channel (catches more new uploads & premieres)
   for (const c of S.channels) {
-    const r = await api('playlistItems', { part: 'contentDetails', playlistId: c.up, maxResults: 10 });
+    const r = await api('playlistItems', { part: 'contentDetails', playlistId: c.up, maxResults: 20 });
     (r.items || []).forEach(i => {
       const id = i.contentDetails && i.contentDetails.videoId;
       if (id && !S.items.includes(id)) S.items.push(id);
