@@ -10,6 +10,7 @@ if (!API_KEY) {
 const CHANNEL_IDS = [
   'UCj9LqhHxYUOU6_J4Z3x7lKw',
   'UCprns1i7QwdOIeTIng_KxGw', // MCQUEEN HYPE
+  'UCFoHgeWS2TfEZsms6LHulGw', // gta chief
   'UCPGVL30Dz32ActO59HmX_nw', // NEW CHANNEL 1
   'UCz34XQUBs7XPOUztR6Jy4jA', // New channel2
   'UCVSGuWJwP6mTYnzArippetw', // @gtaheaven05
