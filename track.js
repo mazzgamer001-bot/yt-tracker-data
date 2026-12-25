@@ -12,6 +12,7 @@ const CHANNEL_IDS = [
   'UCprns1i7QwdOIeTIng_KxGw', // MCQUEEN HYPE
   'UCT9yEeiwFlbJv22XF6g-MwQ', // gta tomik 2 one
   'UCFoHgeWS2TfEZsms6LHulGw', // gta chief
+  'UCzz0lkU8xDWMWkDCdqwpzhg', // GTA BUDDY that guy
   'UCPGVL30Dz32ActO59HmX_nw', // NEW CHANNEL 1
   'UCz34XQUBs7XPOUztR6Jy4jA', // New channel2
   'UCVSGuWJwP6mTYnzArippetw', // @gtaheaven05
