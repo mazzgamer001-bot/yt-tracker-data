@@ -10,6 +10,7 @@ if (!API_KEY) {
 const CHANNEL_IDS = [
   'UCj9LqhHxYUOU6_J4Z3x7lKw',
   'UCprns1i7QwdOIeTIng_KxGw', // MCQUEEN HYPE
+  'UCrfgwNVm6qjuRoD4SJS9OAA', // marina
   'UCT9yEeiwFlbJv22XF6g-MwQ', // gta tomik 2 one
   'UCFoHgeWS2TfEZsms6LHulGw', // gta chief
   'UCzz0lkU8xDWMWkDCdqwpzhg', // GTA BUDDY that guy
