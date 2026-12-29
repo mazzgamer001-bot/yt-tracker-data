@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: yt-tracker
-  cancel-in-progress: false
+  group: yt-tracker-V2
+  cancel-in-progress: true
 
 jobs:
   track:
