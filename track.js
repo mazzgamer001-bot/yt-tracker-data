@@ -25,6 +25,8 @@ const CHANNEL_IDS = [
 
 const VIDEOS = [];
 const FILE = 'yt-tracker-backup.json';
+const MAX_SNAPS = 240; // ~40 hours at 10-min intervals
+const MAX_ITEMS = 600; // Keep newest tracked videos to prevent file bloat
 
 let S = {
   key: '', items: [], channels: [], snaps: {}, likesComments: {}, meta: {},
@@ -141,6 +143,21 @@ async function main() {
 
   console.log(`New videos added (${newlyAdded.length}):`, newlyAdded);
 
+  // Cap tracked items & prune orphaned history so JSON stays well under GitHub's 100 MB limit
+  if (S.items.length > MAX_ITEMS) {
+    S.items = S.items.slice(0, MAX_ITEMS);
+  }
+  const activeSet = new Set(S.items);
+  for (const k of Object.keys(S.snaps)) {
+    if (!activeSet.has(k)) delete S.snaps[k];
+  }
+  for (const k of Object.keys(S.likesComments)) {
+    if (!activeSet.has(k)) delete S.likesComments[k];
+  }
+  for (const k of Object.keys(S.meta)) {
+    if (!activeSet.has(k)) delete S.meta[k];
+  }
+
   // 4. Snapshot stats in batches of 50
   const now = Date.now();
   for (let i = 0; i < S.items.length; i += 50) {
@@ -159,13 +176,15 @@ async function main() {
         const likes = +s.likeCount || 0;
         const comments = +s.commentCount || 0;
 
-        (S.snaps[v.id] = S.snaps[v.id] || []).push([now, views, likes, comments]);
-        S.snaps[v.id].sort((a, b) => a[0] - b[0]);
-        if (S.snaps[v.id].length > 2500) S.snaps[v.id].shift();
+        const snaps = Array.isArray(S.snaps[v.id]) ? S.snaps[v.id] : [];
+        snaps.push([now, views, likes, comments]);
+        snaps.sort((a, b) => a[0] - b[0]);
+        S.snaps[v.id] = snaps.length > MAX_SNAPS ? snaps.slice(-MAX_SNAPS) : snaps;
 
-        (S.likesComments[v.id] = S.likesComments[v.id] || []).push([now, likes, comments]);
-        S.likesComments[v.id].sort((a, b) => a[0] - b[0]);
-        if (S.likesComments[v.id].length > 2500) S.likesComments[v.id].shift();
+        const lc = Array.isArray(S.likesComments[v.id]) ? S.likesComments[v.id] : [];
+        lc.push([now, likes, comments]);
+        lc.sort((a, b) => a[0] - b[0]);
+        S.likesComments[v.id] = lc.length > MAX_SNAPS ? lc.slice(-MAX_SNAPS) : lc;
 
         S.meta[v.id] = {
           t: v.snippet.title,
@@ -188,7 +207,7 @@ async function main() {
   }
 
   S.key = '';
-  fs.writeFileSync(FILE, JSON.stringify(S, null, 2));
+  fs.writeFileSync(FILE, JSON.stringify(S));
   console.log(`Saved ${S.items.length} videos at ${new Date(now).toISOString()}`);
 }
 
